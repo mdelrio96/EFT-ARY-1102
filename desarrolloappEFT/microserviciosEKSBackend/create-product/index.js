@@ -1,0 +1,39 @@
+const express = require('express');
+const mysql = require('mysql2/promise');
+const cors = require('cors');
+const app = express();
+app.use(cors());
+app.use(express.json());
+const PORT = process.env.PORT || 3002;
+
+for (const v of ['DB_HOST', 'DB_USER', 'DB_PASS']) {
+  if (!process.env[v]) { console.error(`[create-product] Falta la variable ${v}`); process.exit(1); }
+}
+const pool = mysql.createPool({ host: process.env.DB_HOST, user: process.env.DB_USER, password: process.env.DB_PASS, database: process.env.DB_NAME || 'cleanmarket', port: Number(process.env.DB_PORT || 3306), connectionLimit: 5, waitForConnections: true });
+
+// Devuelve un mensaje de error o null si el cuerpo es válido.
+function validar({ nombre, descripcion, precio, stock, categoria }) {
+  if (typeof nombre !== 'string' || !nombre.trim() || nombre.length > 255) return 'nombre es obligatorio (máx. 255 caracteres)';
+  if (typeof precio !== 'number' || !Number.isFinite(precio) || precio <= 0 || precio > 99999999) return 'precio debe ser un número mayor a 0';
+  if (!Number.isInteger(stock) || stock < 0) return 'stock debe ser un entero mayor o igual a 0';
+  if (descripcion != null && typeof descripcion !== 'string') return 'descripcion debe ser texto';
+  if (categoria != null && (typeof categoria !== 'string' || categoria.length > 100)) return 'categoria debe ser texto (máx. 100 caracteres)';
+  return null;
+}
+
+app.post('/api/products', async (req, res) => {
+  const body = req.body || {};
+  const error = validar(body);
+  if (error) return res.status(400).json({ error });
+  try {
+    const { nombre, descripcion, precio, stock, categoria } = body;
+    const [result] = await pool.execute('INSERT INTO productos (nombre, descripcion, precio, stock, categoria) VALUES (?, ?, ?, ?, ?)', [nombre.trim(), descripcion || null, precio, stock, categoria || null]);
+    const [newProduct] = await pool.execute('SELECT * FROM productos WHERE id = ?', [result.insertId]);
+    res.status(201).json(newProduct[0]);
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Error al crear producto' }); }
+});
+
+app.get('/health', (req, res) => res.json({ status: 'OK', service: 'create-product', port: PORT }));
+app.listen(PORT, () => console.log(`[create-product] Puerto ${PORT}`));
+
+// 2026 - Disenador asignatura: Ignacio A. Pastenet M.

@@ -1,0 +1,390 @@
+# ─────────────────────────────────────────────────────────────
+# EFT · CleanMarket Fintech SpA (EKS + Lambda + API Gateway + DynamoDB + SQS + RDS)
+# AWS Academy Learner Lab. Actions → "EFT · CleanMarket" → Run workflow → accion:
+#   desplegar        Terraform apply + imagenes a ECR + manifiestos en EKS + sitio S3
+#                    + prueba de punta a punta por API Gateway
+#   actualizar-app   solo imagenes, manifiestos, sitio y prueba (la infraestructura ya existe)
+#   infraestructura  solo Terraform apply
+#   plan             muestra que cambiaria Terraform, sin aplicar
+#   prueba-hpa       prueba V3: HPA en 3 fases (evidencia como artefacto)
+#   prueba-pod       prueba V3: eliminacion de un pod sin --force (artefacto)
+#   prueba-idempotencia  prueba V3: reenvio del mismo orderId a SQS (artefacto)
+#   eliminar         retira ALB y pods, borra el bucket del sitio y terraform destroy
+#   desbloquear      libera el candado del estado tras cancelar un apply
+# En push y pull request corre solo la validacion (sin credenciales AWS).
+#
+# Secretos del repositorio (Settings → Secrets → Actions), se actualizan en CADA
+# sesion del Learner Lab (AWS Details → AWS CLI):
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
+# Las claves de RDS y el header de API Gateway los genera Terraform y viven solo en
+# el estado (bucket S3 privado, cifrado y versionado).
+# ─────────────────────────────────────────────────────────────
+
+name: EFT · CleanMarket
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+      && format('EFT · {0}', inputs.accion)
+      || format('EFT · validar · {0}', github.event.head_commit.message || github.event.pull_request.title) }}
+
+on:
+  push:
+    paths: ["infra/**", "desarrolloappEFT/**", "script/**", "pruebas-v3/**", ".github/workflows/eft-*.yaml"]
+  pull_request:
+    paths: ["infra/**", "desarrolloappEFT/**", "script/**", "pruebas-v3/**", ".github/workflows/eft-*.yaml"]
+  workflow_dispatch:
+    inputs:
+      accion:
+        description: "Que ejecutar"
+        required: true
+        type: choice
+        options: [desplegar, actualizar-app, infraestructura, plan, prueba-hpa, prueba-pod, prueba-idempotencia, eliminar, desbloquear]
+        default: desplegar
+      image_tag:
+        description: "Tag de las imagenes (vacio = commit actual)"
+        required: false
+        type: string
+        default: ""
+      hpa_workers:
+        description: "prueba-hpa: hilos de carga concurrentes"
+        required: false
+        type: string
+        default: "48"
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  TF_DIR: infra/cleanmarket
+  APP_DIR: desarrolloappEFT
+  TF_VERSION: 1.15.8
+
+jobs:
+  # ═══════════════ Validacion: push y PR (sin credenciales) ═══════════════
+
+  validar:
+    name: validar · terraform, lambdas, pruebas, manifiestos, scripts
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Dependencias de Lambda (procesar-orden necesita mysql2)
+        run: |
+          for d in procesar-carrito crear-orden procesar-orden; do
+            (cd "$APP_DIR/lambda/$d" && npm install --omit=dev --no-audit --no-fund && node --check index.js)
+          done
+
+      - name: terraform fmt + validate
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - name: Pruebas unitarias de los flujos (Lambdas y frontend)
+        run: node --test "$APP_DIR/tests/flows.test.cjs"
+
+      - name: Sintaxis de microservicios y pruebas V3
+        run: |
+          for s in get-products create-product update-product delete-product; do node --check "$APP_DIR/microserviciosEKSBackend/$s/index.js"; done
+          python3 -m py_compile pruebas-v3/*.py
+
+      - name: kubeconform
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/k8s"
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar xz -C "$RUNNER_TEMP/bin" kubeconform
+          for f in "$APP_DIR"/k8s/*.yaml; do
+            sed -e 's|<ECR_REGISTRY>|123456789012.dkr.ecr.us-east-1.amazonaws.com|g' -e 's|<IMAGE_TAG>|validacion|g' \
+                -e 's|<RDS_ENDPOINT>|cleanmarket-db.x.us-east-1.rds.amazonaws.com|g' -e 's|<SG_ALB_ID>|sg-0123456789abcdef0|g' \
+                -e 's|<ORIGIN_SECRET>|valor-de-ejemplo|g' "$f" > "$RUNNER_TEMP/k8s/$(basename "$f")"
+          done
+          "$RUNNER_TEMP/bin/kubeconform" -strict -summary -ignore-missing-schemas "$RUNNER_TEMP/k8s"
+
+      - name: shellcheck
+        run: shellcheck -S warning script/*.sh
+
+  validar-docker:
+    name: validar · docker build
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        servicio: [get-products, create-product, update-product, delete-product]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.APP_DIR }}/microserviciosEKSBackend/${{ matrix.servicio }}
+          push: false
+
+  # ═══════════════ Infraestructura ═══════════════
+
+  infra:
+    name: infraestructura · terraform
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["desplegar","infraestructura","plan","eliminar"]'), inputs.accion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90 # EKS ~12 min, node group ~5, RDS Multi-AZ ~15-20
+    concurrency:
+      group: cleanmarket-terraform
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Credenciales AWS (Learner Lab)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Preflight (credenciales vigentes)
+        run: |
+          aws sts get-caller-identity --query Arn --output text \
+            || { echo "::error::Credenciales del Lab vencidas, actualiza los secretos AWS_*"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Dependencias de procesar-orden (mysql2)
+        run: cd "$APP_DIR/lambda/procesar-orden" && npm install --omit=dev --no-audit --no-fund
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Backend de estado (bucket S3 si no existe)
+        run: bash script/bootstrap-tfstate.sh
+
+      - name: Terraform init
+        run: bash script/tf-init.sh
+
+      - name: Instalar kubectl
+        if: inputs.accion == 'eliminar'
+        uses: azure/setup-kubectl@v4
+
+      - name: Retirar el ALB del Ingress y los pods
+        if: inputs.accion == 'eliminar'
+        run: bash script/bajar-k8s.sh
+
+      - name: Vaciar y borrar el bucket del sitio
+        if: inputs.accion == 'eliminar'
+        run: bash script/bajar-frontend.sh
+
+      - name: Terraform plan
+        if: inputs.accion == 'plan'
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform plan -input=false -no-color | tee plan.txt
+          { echo "### terraform plan"; echo '```'; tail -n 250 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Terraform apply
+        if: inputs.accion == 'desplegar' || inputs.accion == 'infraestructura'
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform apply -input=false -auto-approve
+
+      - name: Terraform destroy
+        if: inputs.accion == 'eliminar'
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform destroy -input=false -auto-approve
+
+      - name: Resumen
+        if: inputs.accion == 'desplegar' || inputs.accion == 'infraestructura'
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          {
+            echo "### Infraestructura CleanMarket lista"
+            echo '```'; terraform output; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  desbloquear:
+    name: estado · liberar candado
+    if: github.event_name == 'workflow_dispatch' && inputs.accion == 'desbloquear'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: cleanmarket-terraform
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - run: bash script/tf-init.sh
+      - run: bash script/desbloquear-estado.sh
+
+  # ═══════════════ Aplicacion ═══════════════
+
+  tag:
+    name: app · tag de las imagenes
+    if: github.event_name == 'workflow_dispatch' && (inputs.accion == 'desplegar' || inputs.accion == 'actualizar-app')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+    steps:
+      - id: t
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          T="${INPUT_TAG:-${GITHUB_SHA::7}}"
+          [[ "$T" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { echo "::error::image_tag invalido"; exit 1; }
+          echo "tag=$T" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: app · build+push
+    needs: [infra, tag]
+    if: ${{ !cancelled() && needs.tag.result == 'success' && (needs.infra.result == 'success' || needs.infra.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        servicio: [get-products, create-product, update-product, delete-product]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Login ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      # Los repositorios son IMMUTABLE: si el tag ya existe (re-ejecucion del mismo commit) no se vuelve a subir.
+      - name: Imagen ya publicada?
+        id: existe
+        run: |
+          if aws ecr describe-images --repository-name "cleanmarket-${{ matrix.servicio }}" --image-ids imageTag="${{ needs.tag.outputs.tag }}" > /dev/null 2>&1; then
+            echo "si=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build & push ${{ matrix.servicio }}
+        if: steps.existe.outputs.si != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.APP_DIR }}/microserviciosEKSBackend/${{ matrix.servicio }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ steps.ecr.outputs.registry }}/cleanmarket-${{ matrix.servicio }}:${{ needs.tag.outputs.tag }}
+          cache-from: type=gha,scope=eft-${{ matrix.servicio }}
+          cache-to: type=gha,mode=max,scope=eft-${{ matrix.servicio }}
+
+  deploy:
+    name: app · EKS + sitio S3 + prueba end-to-end
+    needs: [tag, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      IMAGE_TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: azure/setup-kubectl@v4
+      - name: Terraform init (solo lectura de outputs)
+        run: bash script/tf-init.sh
+      - name: Manifiestos en EKS y albHost en API Gateway
+        id: k8s
+        run: bash script/aplicar-k8s.sh
+      - name: Sitio en S3
+        id: sitio
+        run: bash script/publicar-frontend.sh
+      - name: Prueba de punta a punta
+        shell: bash
+        run: bash script/probar-flujo.sh | tee flujo.txt
+      - name: Resumen
+        run: |
+          {
+            echo "## CleanMarket EFT desplegado"
+            echo "- Sitio (S3): ${{ steps.sitio.outputs.frontend_url }}"
+            echo "- API Gateway: $(terraform -chdir="$TF_DIR" output -raw api_url)"
+            echo "- Imagenes: \`cleanmarket-*:$IMAGE_TAG\`"
+            echo ""
+            echo "### Prueba de punta a punta"
+            echo '```'; cat flujo.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ═══════════════ Pruebas V3 (evidencia descargable) ═══════════════
+
+  pruebas-v3:
+    name: pruebas V3 · ${{ inputs.accion }}
+    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.accion, 'prueba-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: azure/setup-kubectl@v4
+      - name: Contexto (outputs de Terraform y kubeconfig)
+        run: |
+          bash script/tf-init.sh
+          o() { terraform -chdir="$TF_DIR" output -raw "$1"; }
+          aws eks update-kubeconfig --name "$(o cluster_name)" --region "$AWS_REGION" > /dev/null
+          {
+            echo "API_URL=$(o api_url)"
+            echo "QUEUE_URL=$(o sqs_queue_url)"
+            echo "DLQ_URL=$(o sqs_dlq_url)"
+            echo "EVID=evidencias/$(date -u +%Y%m%dT%H%M%SZ)-${{ inputs.accion }}"
+          } >> "$GITHUB_ENV"
+      - name: Prueba HPA (antes / durante / despues)
+        if: inputs.accion == 'prueba-hpa'
+        env:
+          HPA_WORKERS: ${{ inputs.hpa_workers }}
+        run: |
+          [[ "$HPA_WORKERS" =~ ^[0-9]{1,2}$ ]] || { echo "::error::hpa_workers debe ser un numero entre 1 y 64"; exit 1; }
+          python3 pruebas-v3/prueba_hpa.py --api-url "$API_URL" --workers "$HPA_WORKERS" --output-dir "$EVID"
+      - name: Prueba eliminacion de pod (sin --force)
+        if: inputs.accion == 'prueba-pod'
+        run: python3 pruebas-v3/prueba_pod.py --api-url "$API_URL" --output-dir "$EVID"
+      - name: Prueba idempotencia (mismo orderId en SQS)
+        if: inputs.accion == 'prueba-idempotencia'
+        run: python3 pruebas-v3/prueba_idempotencia.py --api-url "$API_URL" --queue-url "$QUEUE_URL" --dlq-url "$DLQ_URL" --output-dir "$EVID"
+      - name: Resumen
+        if: always()
+        run: cat "$EVID"/*-resumen.md >> "$GITHUB_STEP_SUMMARY" 2> /dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidencia-${{ inputs.accion }}-${{ github.run_number }}
+          path: evidencias/
+          retention-days: 90

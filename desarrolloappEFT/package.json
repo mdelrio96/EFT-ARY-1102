@@ -1,0 +1,12 @@
+{
+  "name": "cleanmarket-eft-validacion",
+  "version": "3.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node tests/flows.test.cjs",
+    "test:browser": "node tests/browser.test.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

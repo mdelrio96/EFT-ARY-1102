@@ -1,0 +1,47 @@
+# Ingress -> ALB internet-facing de EKS Auto Mode. API Gateway envia /api/products con
+# su metodo HTTP y el ALB elige el microservicio por regla de metodo:
+#   GET -> get-products   POST -> create-product   PUT -> update-product   DELETE -> delete-product
+# Cada regla exige ademas el header X-Origin-Verify que agrega API Gateway: un request
+# directo al ALB (sin el header) no coincide con ninguna regla y recibe el 404 por
+# defecto del listener, asi que el ALB no sirve de atajo para evitar API Gateway.
+# Marcadores que reemplaza script/aplicar-k8s.sh:
+#   <SG_ALB_ID>  SG-ALB de Terraform      <ORIGIN_SECRET>  output origin_verify_secret
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cleanmarket-ingress
+  namespace: cleanmarket
+  annotations:
+    alb.ingress.kubernetes.io/load-balancer-name: cleanmarket-eks-alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+    alb.ingress.kubernetes.io/security-groups: <SG_ALB_ID>
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+    alb.ingress.kubernetes.io/success-codes: "200"
+    alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=15
+    alb.ingress.kubernetes.io/conditions.get-products: '[{"field":"http-request-method","httpRequestMethodConfig":{"Values":["GET"]}},{"field":"http-header","httpHeaderConfig":{"HttpHeaderName":"X-Origin-Verify","Values":["<ORIGIN_SECRET>"]}}]'
+    alb.ingress.kubernetes.io/conditions.create-product: '[{"field":"http-request-method","httpRequestMethodConfig":{"Values":["POST"]}},{"field":"http-header","httpHeaderConfig":{"HttpHeaderName":"X-Origin-Verify","Values":["<ORIGIN_SECRET>"]}}]'
+    alb.ingress.kubernetes.io/conditions.update-product: '[{"field":"http-request-method","httpRequestMethodConfig":{"Values":["PUT"]}},{"field":"http-header","httpHeaderConfig":{"HttpHeaderName":"X-Origin-Verify","Values":["<ORIGIN_SECRET>"]}}]'
+    alb.ingress.kubernetes.io/conditions.delete-product: '[{"field":"http-request-method","httpRequestMethodConfig":{"Values":["DELETE"]}},{"field":"http-header","httpHeaderConfig":{"HttpHeaderName":"X-Origin-Verify","Values":["<ORIGIN_SECRET>"]}}]'
+spec:
+  ingressClassName: cleanmarket-alb
+  rules:
+    - http:
+        paths:
+          - path: /api/products
+            pathType: Prefix
+            backend:
+              service: { name: get-products, port: { number: 3001 } }
+          - path: /api/products
+            pathType: Prefix
+            backend:
+              service: { name: create-product, port: { number: 3002 } }
+          - path: /api/products
+            pathType: Prefix
+            backend:
+              service: { name: update-product, port: { number: 3003 } }
+          - path: /api/products
+            pathType: Prefix
+            backend:
+              service: { name: delete-product, port: { number: 3004 } }

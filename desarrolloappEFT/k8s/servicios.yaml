@@ -1,0 +1,266 @@
+# 4 microservicios del CRUD de productos: Deployment (2 replicas) + Service ClusterIP.
+# Marcadores que reemplaza script/aplicar-k8s.sh:
+#   <ECR_REGISTRY>  registro ECR de la cuenta    <IMAGE_TAG>  SHA corto del commit
+# Credenciales: Secret cleanmarket-secret (usuario de aplicacion), creado por el
+# workflow desde el estado de Terraform; nunca versionado en Git.
+# topologySpreadConstraints con ScheduleAnyway: reparte entre us-east-1a y 1b,
+# pero si una AZ no tiene capacidad el pod igual se programa en la otra.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: get-products
+  namespace: cleanmarket
+  labels: { app: get-products, tier: backend }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: { app: get-products }
+  template:
+    metadata:
+      labels: { app: get-products, tier: backend }
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: get-products }
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: get-products
+          image: <ECR_REGISTRY>/cleanmarket-get-products:<IMAGE_TAG>
+          ports:
+            - containerPort: 3001
+          env:
+            - { name: PORT, value: "3001" }
+          envFrom:
+            - configMapRef: { name: cleanmarket-config }
+            - secretRef: { name: cleanmarket-secret }
+          readinessProbe:
+            httpGet: { path: /health, port: 3001 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 3001 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1000
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 15"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: get-products
+  namespace: cleanmarket
+spec:
+  type: ClusterIP
+  selector: { app: get-products }
+  ports:
+    - port: 3001
+      targetPort: 3001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: create-product
+  namespace: cleanmarket
+  labels: { app: create-product, tier: backend }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: { app: create-product }
+  template:
+    metadata:
+      labels: { app: create-product, tier: backend }
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: create-product }
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: create-product
+          image: <ECR_REGISTRY>/cleanmarket-create-product:<IMAGE_TAG>
+          ports:
+            - containerPort: 3002
+          env:
+            - { name: PORT, value: "3002" }
+          envFrom:
+            - configMapRef: { name: cleanmarket-config }
+            - secretRef: { name: cleanmarket-secret }
+          readinessProbe:
+            httpGet: { path: /health, port: 3002 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 3002 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1000
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 15"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: create-product
+  namespace: cleanmarket
+spec:
+  type: ClusterIP
+  selector: { app: create-product }
+  ports:
+    - port: 3002
+      targetPort: 3002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: update-product
+  namespace: cleanmarket
+  labels: { app: update-product, tier: backend }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: { app: update-product }
+  template:
+    metadata:
+      labels: { app: update-product, tier: backend }
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: update-product }
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: update-product
+          image: <ECR_REGISTRY>/cleanmarket-update-product:<IMAGE_TAG>
+          ports:
+            - containerPort: 3003
+          env:
+            - { name: PORT, value: "3003" }
+          envFrom:
+            - configMapRef: { name: cleanmarket-config }
+            - secretRef: { name: cleanmarket-secret }
+          readinessProbe:
+            httpGet: { path: /health, port: 3003 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 3003 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1000
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 15"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: update-product
+  namespace: cleanmarket
+spec:
+  type: ClusterIP
+  selector: { app: update-product }
+  ports:
+    - port: 3003
+      targetPort: 3003
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: delete-product
+  namespace: cleanmarket
+  labels: { app: delete-product, tier: backend }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: { app: delete-product }
+  template:
+    metadata:
+      labels: { app: delete-product, tier: backend }
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: delete-product }
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: delete-product
+          image: <ECR_REGISTRY>/cleanmarket-delete-product:<IMAGE_TAG>
+          ports:
+            - containerPort: 3004
+          env:
+            - { name: PORT, value: "3004" }
+          envFrom:
+            - configMapRef: { name: cleanmarket-config }
+            - secretRef: { name: cleanmarket-secret }
+          readinessProbe:
+            httpGet: { path: /health, port: 3004 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 3004 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1000
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 15"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: delete-product
+  namespace: cleanmarket
+spec:
+  type: ClusterIP
+  selector: { app: delete-product }
+  ports:
+    - port: 3004
+      targetPort: 3004

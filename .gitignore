@@ -1,0 +1,20 @@
+# Material que no se versiona
+*.zip
+*.pdf
+evidencias/
+.render/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+infra/**/.build/
+
+# Node / Python / secretos locales
+node_modules/
+__pycache__/
+.env
+.lab-private/
+dist/
+.test-results/

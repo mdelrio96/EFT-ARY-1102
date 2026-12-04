@@ -1,0 +1,20 @@
+# El ALB lo administra EKS Auto Mode (controlador eks.amazonaws.com/alb), habilitado
+# en infra/cleanmarket/eks.tf solo para balanceo. Auto Mode crea el ALB en las
+# subredes etiquetadas kubernetes.io/role/elb=1.
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata:
+  name: cleanmarket-alb
+spec:
+  scheme: internet-facing # el target-type (ip) va como anotacion en el Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: cleanmarket-alb
+spec:
+  controller: eks.amazonaws.com/alb
+  parameters:
+    apiGroup: eks.amazonaws.com
+    kind: IngressClassParams
+    name: cleanmarket-alb

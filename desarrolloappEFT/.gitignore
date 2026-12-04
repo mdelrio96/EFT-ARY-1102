@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+*.tfstate*
+.lab-private/
+__pycache__/
+.test-results/

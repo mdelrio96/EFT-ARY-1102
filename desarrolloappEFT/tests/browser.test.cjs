@@ -1,0 +1,73 @@
+// Real Chromium tests against the deployed frontend; uses an isolated session.
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const site=process.env.SITE_URL;
+if(!site)throw new Error('Defina SITE_URL con el sitio S3 desplegado');
+const out=path.resolve(process.env.TEST_OUTPUT||'.test-results');
+fs.mkdirSync(out,{recursive:true});
+const result={site,checks:[],errors:[],failedRequests:[]};
+(async()=>{
+  const browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{}),args:['--no-sandbox','--disable-dev-shm-usage']});
+  const context=await browser.newContext({viewport:{width:1440,height:1100},locale:'es-CL'});
+  await context.tracing.start({screenshots:true,snapshots:true,sources:true});
+  const page=await context.newPage();
+  page.on('pageerror',e=>result.errors.push(e.message));
+  page.on('requestfailed',r=>result.failedRequests.push({url:r.url(),error:r.failure()?.errorText}));
+  const check=s=>{result.checks.push(s);console.log('PASS:',s);};
+  try {
+    await page.goto(site,{waitUntil:'networkidle'});
+    await page.locator('#productos-body tr').first().waitFor();
+    assert(await page.locator('#productos-body tr').count()>=5);check('Catálogo real cargado desde API Gateway');
+    const name='Prueba Playwright '+Date.now();
+    await page.locator('#nombre').fill(name);
+    await page.locator('#descripcion').fill('Producto temporal de validación de interfaz');
+    await page.locator('#precio').fill('2990');
+    await page.locator('#stock').fill('10');
+    await page.locator('#categoria').fill('Validación');
+    assert(await page.locator('#producto-form').evaluate(form=>form.checkValidity()),'El formulario debe aceptar precios enteros como 2990');
+    await page.locator('#btn-guardar').click();
+    const row=page.locator('#productos-body tr').filter({hasText:name});
+    await row.waitFor();check('Crear producto desde el formulario');
+    await row.getByRole('button',{name:'Editar',exact:true}).click();
+    await page.locator('#precio').fill('1990');
+    await page.locator('#btn-guardar').click();
+    await page.waitForFunction(n=>[...document.querySelectorAll('#productos-body tr')].some(r=>r.textContent.includes(n)&&r.textContent.includes('$1.990')),name);
+    check('Editar producto desde la interfaz');
+    await row.getByRole('button',{name:'Agregar al carrito'}).click();
+    await page.waitForFunction(()=>document.querySelector('#carrito-total').textContent==='$1.990');
+    await row.getByRole('button',{name:'Agregar al carrito'}).click();
+    await page.waitForFunction(()=>document.querySelector('#carrito-total').textContent==='$3.980');
+    check('Agregar producto dos veces y verificar cantidad/total');
+    await page.locator('#carrito-lista').getByRole('button',{name:'Quitar'}).click();
+    await page.waitForFunction(()=>document.querySelector('#carrito-lista').children.length===0);
+    check('Quitar producto del carrito');
+    await row.getByRole('button',{name:'Agregar al carrito'}).click();
+    await page.waitForFunction(()=>document.querySelector('#carrito-total').textContent==='$1.990');
+    const received=page.waitForResponse(r=>r.url().endsWith('/api/orders')&&r.request().method()==='POST');
+    await page.locator('#btn-comprar').click();
+    const response=await received;assert.equal(response.status(),202);
+    const order=await response.json();result.orderId=order.orderId;
+    assert.equal(order.estado,'pendiente');check('Compra recibida con HTTP 202 y orderId pendiente');
+    await page.waitForFunction(()=>document.querySelector('#orden-estado').textContent.includes('Su pedido fue procesado'),{},{timeout:90000});
+    await page.waitForFunction(()=>document.querySelector('#carrito-lista').children.length===0);
+    check('Confirmación real de procesamiento y carrito vacío');
+    await page.screenshot({path:path.join(out,'compra-procesada.png'),fullPage:true});
+    await page.reload({waitUntil:'networkidle'});
+    await page.waitForFunction(()=>document.querySelector('#orden-estado').textContent.includes('Su pedido fue procesado'));
+    check('Conservación de sesión y consulta del último pedido tras recargar');
+    page.once('dialog',d=>d.accept());
+    await page.locator('#productos-body tr').filter({hasText:name}).getByRole('button',{name:'Eliminar',exact:true}).click();
+    await page.waitForFunction(n=>![...document.querySelectorAll('#productos-body tr')].some(r=>r.textContent.includes(n)),name);
+    check('Eliminar únicamente el producto temporal de la prueba');
+    assert.deepEqual(result.errors,[]);assert.deepEqual(result.failedRequests,[]);
+    check('Sin errores JavaScript ni solicitudes fallidas');
+    result.success=true;result.browser=browser.version();
+  } catch(e){result.success=false;result.failure=e.stack;await page.screenshot({path:path.join(out,'fallo.png'),fullPage:true});throw e;}
+  finally {
+    fs.writeFileSync(path.join(out,'playwright-result.json'),JSON.stringify(result,null,2));
+    await context.tracing.stop({path:path.join(out,'trace.zip')});
+    await browser.close();
+  }
+})().catch(e=>{console.error(e);process.exitCode=1;});

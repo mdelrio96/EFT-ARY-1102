@@ -1,0 +1,56 @@
+# Job de esquema: corre con el usuario maestro (Secret cleanmarket-db-admin) y
+#   1. aplica init.sql (idempotente: CREATE ... IF NOT EXISTS y semillas solo si la tabla esta vacia)
+#   2. crea o actualiza el usuario de aplicacion con permisos DML sobre cleanmarket.*
+# Los pods y la Lambda procesar-orden usan solo ese usuario (Secret cleanmarket-secret).
+# script/aplicar-k8s.sh crea el ConfigMap cleanmarket-init-sql y los dos Secrets.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: init-db
+  namespace: cleanmarket
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: mysql
+          # Copia oficial en ECR Public: evita el limite de descargas anonimas de Docker Hub por la IP del NAT.
+          image: public.ecr.aws/docker/library/mysql:8.4
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              mysql -h "$DB_HOST" -u "$ADMIN_USER" --default-character-set=utf8mb4 < /sql/init.sql
+              mysql -h "$DB_HOST" -u "$ADMIN_USER" -e "
+                CREATE USER IF NOT EXISTS '$APP_USER'@'%' IDENTIFIED BY '$APP_PASS';
+                ALTER USER '$APP_USER'@'%' IDENTIFIED BY '$APP_PASS';
+                GRANT SELECT, INSERT, UPDATE, DELETE ON cleanmarket.* TO '$APP_USER'@'%';
+                FLUSH PRIVILEGES;"
+              echo "Esquema aplicado y usuario $APP_USER con permisos DML sobre cleanmarket.*"
+              mysql -h "$DB_HOST" -u "$ADMIN_USER" -e "SELECT COUNT(*) AS productos FROM cleanmarket.productos; SHOW GRANTS FOR '$APP_USER'@'%';"
+          env:
+            - name: DB_HOST
+              valueFrom:
+                configMapKeyRef: { name: cleanmarket-config, key: DB_HOST }
+            - name: ADMIN_USER
+              valueFrom:
+                secretKeyRef: { name: cleanmarket-db-admin, key: DB_USER }
+            - name: MYSQL_PWD
+              valueFrom:
+                secretKeyRef: { name: cleanmarket-db-admin, key: DB_PASS }
+            - name: APP_USER
+              valueFrom:
+                secretKeyRef: { name: cleanmarket-secret, key: DB_USER }
+            - name: APP_PASS
+              valueFrom:
+                secretKeyRef: { name: cleanmarket-secret, key: DB_PASS }
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+      volumes:
+        - name: sql
+          configMap:
+            name: cleanmarket-init-sql
