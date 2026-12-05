@@ -60,7 +60,7 @@ exports.handler = async event => {
     // El estado "procesado" se publica solo después de RDS. La condición evita crear un
     // ítem ORDER# huérfano (sin TTL) si el original ya expiró o el mensaje no tiene su par.
     try {
-      await db.send(new UpdateCommand({ TableName, Key: { userId: order.userId, productId: 'ORDER#' + order.orderId }, ConditionExpression: 'attribute_exists(productId)', UpdateExpression: 'SET estado = :s, processedAt = if_not_exists(processedAt, :t), total = :total', ExpressionAttributeValues: { ':s': 'procesado', ':t': new Date().toISOString(), ':total': total } }));
+      await db.send(new UpdateCommand({ TableName, Key: { userId: order.userId, productId: 'ORDER#' + order.orderId }, ConditionExpression: 'attribute_exists(productId)', UpdateExpression: 'SET estado = :s, processedAt = if_not_exists(processedAt, :t), #total = :total', ExpressionAttributeNames: { '#total': 'total' }, ExpressionAttributeValues: { ':s': 'procesado', ':t': new Date().toISOString(), ':total': total } }));
     } catch (error) {
       if (error.name !== 'ConditionalCheckFailedException') throw error;
       console.warn(JSON.stringify({ orderId: order.orderId, aviso: 'sin ítem ORDER# en DynamoDB; solo se registró en RDS' }));
