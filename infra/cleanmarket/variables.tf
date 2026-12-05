@@ -48,7 +48,7 @@ variable "data_subnet_cidrs" {
 variable "cluster_version" {
   description = "Version de Kubernetes en soporte estandar (verificar en la consola del lab)."
   type        = string
-  default     = "1.34"
+  default     = "1.37"
 }
 
 variable "eks_public_access_cidrs" {
