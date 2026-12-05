@@ -28,7 +28,9 @@ exports.handler = async event => {
     try {
       connection = await mysql.createConnection({ host: process.env.DB_HOST, user: process.env.DB_USER, password: process.env.DB_PASS, database: process.env.DB_NAME || 'cleanmarket', port: Number(process.env.DB_PORT || 3306),
         // Sin FOUND_ROWS: en ON DUPLICATE KEY UPDATE sin cambios, affectedRows = 0 (duplicado) y 1 (fila nueva).
-        flags: ['-FOUND_ROWS'] });
+        flags: ['-FOUND_ROWS'],
+        // TLS hacia RDS: caching_sha2_password exige canal cifrado (sin verificar el certificado en el lab).
+        ssl: { rejectUnauthorized: false } });
 
       // El total se recalcula con los precios de RDS: el precio guardado en el carrito
       // lo envía el navegador y no se usa como monto definitivo.

@@ -9,7 +9,9 @@ const PORT = process.env.PORT || 3003;
 for (const v of ['DB_HOST', 'DB_USER', 'DB_PASS']) {
   if (!process.env[v]) { console.error(`[update-product] Falta la variable ${v}`); process.exit(1); }
 }
-const pool = mysql.createPool({ host: process.env.DB_HOST, user: process.env.DB_USER, password: process.env.DB_PASS, database: process.env.DB_NAME || 'cleanmarket', port: Number(process.env.DB_PORT || 3306), connectionLimit: 5, waitForConnections: true });
+const pool = mysql.createPool({ host: process.env.DB_HOST, user: process.env.DB_USER, password: process.env.DB_PASS, database: process.env.DB_NAME || 'cleanmarket', port: Number(process.env.DB_PORT || 3306), connectionLimit: 5, waitForConnections: true,
+  // TLS hacia RDS: caching_sha2_password exige canal cifrado. Sin verificar el certificado: el lab no trae el bundle de CA en la imagen.
+  ssl: { rejectUnauthorized: false } });
 
 function validar({ nombre, descripcion, precio, stock, categoria }) {
   if (typeof nombre !== 'string' || !nombre.trim() || nombre.length > 255) return 'nombre es obligatorio (máx. 255 caracteres)';
