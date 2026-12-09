@@ -54,7 +54,6 @@ Flujo asíncrono (compra):
 | `desarrolloappEFT/` | Aplicación: microservicios, Lambdas, frontend, manifiestos de Kubernetes y pruebas (ver su [README](desarrolloappEFT/README.md)) |
 | `.github/workflows/eft-cleanmarket.yaml` | Pipeline de validación, despliegue y pruebas |
 | `script/` | Scripts de apoyo: estado de Terraform, manifiestos, sitio S3 y prueba de flujo |
-| `docs/` | Contrato de arquitectura y restricciones del laboratorio |
 | `04-informe-diagrama/` | Diagramas de arquitectura y su generador |
 
 ## Cómo desplegarlo
@@ -112,4 +111,3 @@ Ejecutar el workflow con la acción `eliminar`. Conviene hacerlo al terminar: el
 - Container Insights no está disponible; el HPA se observa con `kubectl`.
 - Un reinicio del laboratorio borra la cuenta: el bucket de estado se vuelve a crear con el siguiente despliegue.
 
-El detalle está en [`docs/00-contrato-arquitectura.md`](docs/00-contrato-arquitectura.md) y [`docs/02-lab-y-patron-estado.md`](docs/02-lab-y-patron-estado.md).

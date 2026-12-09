@@ -34,7 +34,6 @@ no constituye una respuesta HTTP al navegador.
 | `microserviciosEKSBackend/` | Cuatro servicios Node.js y sus Dockerfiles. |
 | `lambda/` | Cart, Create-Order y Process-Order, con dependencias y locks. |
 | `k8s/` | Cuatro Deployments con dos réplicas cada uno, Services, HPA, Ingress, clase e inicialización SQL. |
-| `scripts/deploy-guide.md` | Procedimiento de despliegue y comprobaciones. |
 | `scripts/lab/` | Aprovisionamiento por etapas con AWS CLI y roles existentes del laboratorio. |
 | `tests/flows.test.cjs` | Pruebas aisladas de handlers, reintentos, estados y URL del frontend. |
 | `init.sql` | Esquema inicial y cinco productos de prueba. |
@@ -94,8 +93,7 @@ el estado, porque un fallo de red puede ocurrir después de que SQS recibió el 
 
 ## Despliegue AWS
 
-Seguir [la guía](scripts/deploy-guide.md). Utilizar las credenciales temporales del
-Learner Lab, publicar imágenes con el usuario del laboratorio y reutilizar los
+Utilizar las credenciales temporales del Learner Lab, publicar imágenes con el usuario del laboratorio y reutilizar los
 roles EKS existentes y LabRole para Lambda. Los scripts no crean roles IAM.
 
 La carpeta `.lab-private/` contiene estado y configuración privada generada. No
@@ -105,6 +103,3 @@ conservan por separado; esta versión es una adaptación docente del material.
 Autoría original del material: Ignacio A. Pastenet M., diseñador de asignatura.
 Adaptación docente v3: correcciones de consistencia para ARY1102, 2026.
 
-## Pruebas de arquitectura v3
-
-Seguir la sección 11 de [la guía](scripts/deploy-guide.md#11-evidencias-adicionales-del-et-v3) para recuperación, carga HPA e idempotencia. Los registros generados corresponden al entorno de cada estudiante. La versión v3 se acompaña del encargo y la rúbrica de evaluación ajustados.
