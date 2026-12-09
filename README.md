@@ -53,8 +53,8 @@ Flujo asíncrono (compra):
 | `infra/cleanmarket/` | Terraform: red, seguridad, EKS, RDS, DynamoDB, SQS, Lambda, API Gateway, ECR |
 | `desarrolloappEFT/` | Aplicación: microservicios, Lambdas, frontend, manifiestos de Kubernetes y pruebas (ver su [README](desarrolloappEFT/README.md)) |
 | `.github/workflows/eft-cleanmarket.yaml` | Pipeline de validación, despliegue y pruebas |
-| `script/` | Scripts de apoyo: estado de Terraform, manifiestos, sitio S3, prueba de flujo y pruebas manuales |
-| `docs/` | Contrato de arquitectura, restricciones del laboratorio y guía de pruebas manuales |
+| `script/` | Scripts de apoyo: estado de Terraform, manifiestos, sitio S3 y prueba de flujo |
+| `docs/` | Contrato de arquitectura y restricciones del laboratorio |
 | `04-informe-diagrama/` | Diagramas de arquitectura y su generador |
 
 ## Cómo desplegarlo
@@ -62,17 +62,21 @@ Flujo asíncrono (compra):
 ### Requisitos
 
 - Una cuenta de AWS Academy Learner Lab activa (el proyecto usa solo `LabRole`).
-- Un repositorio propio en GitHub con este código (fork o clon subido a tu cuenta).
-- Para las pruebas manuales: `aws`, `kubectl`, `curl` y PowerShell 7.
+- Una cuenta de GitHub con un repositorio propio que contenga este código, ya sea un fork o un clon subido a esa cuenta. Los workflows se ejecutan con GitHub Actions desde esa cuenta.
 
 ### Pasos
 
-1. Clonar el repositorio y subirlo a un repositorio propio de GitHub:
-   ```bash
-   git clone <URL_DE_ESTE_REPOSITORIO>
-   ```
+1. Crear el repositorio propio con una de estas dos opciones:
+   - **Fork:** en la página del repositorio, pulsar **Fork** y elegir la cuenta de destino. En el fork, abrir la pestaña **Actions** y habilitar los workflows, porque GitHub los desactiva por defecto.
+   - **Clon:** clonar el repositorio, crear un repositorio vacío en la cuenta propia y subir el código allí:
+     ```bash
+     git clone <URL_DE_ESTE_REPOSITORIO>
+     cd <CARPETA_CLONADA>
+     git remote set-url origin <URL_DEL_REPOSITORIO_PROPIO>
+     git push -u origin main
+     ```
 2. En el Learner Lab, abrir **AWS Details → AWS CLI → Show** y copiar las tres credenciales.
-3. En GitHub, ir a **Settings → Secrets and variables → Actions** y crear los secretos:
+3. En el repositorio propio (el fork o el clon subido), ir a **Settings → Secrets and variables → Actions** y crear los secretos:
    - `AWS_ACCESS_KEY_ID`
    - `AWS_SECRET_ACCESS_KEY`
    - `AWS_SESSION_TOKEN`
@@ -95,16 +99,6 @@ El pipeline crea solo el bucket de estado de Terraform (`cleanmarket-tfstate-<ID
 | `eliminar` | Destruye toda la infraestructura |
 
 Los pushes y los pull requests ejecutan solo la validación (Terraform, pruebas unitarias, manifiestos y scripts), sin credenciales de AWS.
-
-### Pruebas manuales
-
-Desde la raíz del proyecto, en PowerShell:
-
-```powershell
-. .\script\pruebas-manuales.ps1
-```
-
-El script conecta Terraform con el estado remoto y crea un acceso temporal al cluster, sin tocar `~/.kube/config`. La guía completa está en [`docs/04-guia-pruebas-manuales.md`](docs/04-guia-pruebas-manuales.md).
 
 ### Eliminar la infraestructura
 
